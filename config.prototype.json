@@ -1,0 +1,25 @@
+{
+    "git": {
+        "clone_dir": "~/Development",
+        "convert": {
+            "to": "ssh",
+            "if": [
+                {
+                    "domain": "git.jelius.dev",
+                    "username": "jelius-sama"
+                },
+                {
+                    "domain": "codeberg.org",
+                    "username": "jelius-sama"
+                },
+                {
+                    "domain": "github.com",
+                    "username": "jelius-sama"
+                }
+            ]
+        }
+    },
+    "svn": {
+        "clone_dir": "~/Development"
+    }
+}
