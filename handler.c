@@ -146,6 +146,11 @@ int main(int argc, char **argv) {
         // best effort
         snprintf(config_path, PATH_MAX, "%s/%s", getenv("PWD"), "config.ini");
     }
+    if (!file_exists(config_path)) {
+        fprintf(stderr, "config file could not be found...");
+        getchar();
+        return 1;
+    }
 
     if (ini_parse(config_path, handler, &config) < 0) {
         fprintf(stderr, "failed to parse config.ini...");
