@@ -1,12 +1,17 @@
 #include "lib/inih/ini.h"
+#include "lib/mkdir/mkdir.h"
 #include "lib/uri_encode/uri_encode.h"
+#include <errno.h>
 #include <libgen.h>
 #include <linux/limits.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 typedef enum {
     CMD_INVALID = -1,
@@ -16,9 +21,10 @@ typedef enum {
 } CommandType;
 
 typedef struct {
-    const char *clone_dir;
+    char *clone_dir;
 } Config;
 
+extern char **environ;
 char *error = NULL;
 CommandType cmd_t;
 
@@ -84,20 +90,70 @@ static int handler(void *cfg, const char *section, const char *name,
     return 1;
 }
 
-static inline int handle_git(const char *remote, const char *path) {
-    printf("Remote: %s\nPath: %s\n", remote, path);
-    error = "TODO: implement `handle_git()`";
-    return 1;
+static inline int handle_git(const char *remote, const char *repo_path,
+                             const char *clone_dir) {
+    pid_t pid;
+    char *argv[] = {"git", "-C", clone_dir, "clone", remote, NULL};
+    printf("cloning repository into %s...\n", repo_path);
+
+    int child_status;
+    int status;
+
+    struct stat stats;
+    if (stat(repo_path, &stats) == 0 && !S_ISDIR(stats.st_mode)) {
+        sprintf(error, "a file at path %s exists cannot proceed", repo_path);
+        return -1;
+    }
+
+    if (stat(repo_path, &stats) != 0) {
+        status = posix_spawnp(&pid, "git", NULL, NULL, argv, environ);
+        if (status != 0) {
+            perror("posix_spawnp");
+            return 1;
+        }
+
+        if (waitpid(pid, &child_status, 0) == -1) {
+            perror("waitpid");
+            return 1;
+        }
+
+        if (WIFEXITED(child_status) && WEXITSTATUS(child_status) != 0) {
+            sprintf(error, "git clone finished with exit code: %d",
+                    WEXITSTATUS(child_status));
+            return -1;
+        } else if (WIFSIGNALED(child_status)) {
+            sprintf(error, "git clone killed by signal: %d",
+                    WTERMSIG(child_status));
+            return -1;
+        }
+    } else {
+        printf("%s already exists, skipped cloning again", repo_path);
+    }
+
+    if (chdir(repo_path) != 0) {
+        perror("chdir");
+        return 1;
+    }
+
+    argv[0] = "nvim";
+    argv[1] = ".";
+    argv[2] = NULL;
+
+    printf("opening Neovim in %s...\n", repo_path);
+
+    status = posix_spawnp(&pid, "nvim", NULL, NULL, argv, environ);
+    if (status != 0) {
+        perror("posix_spawnp");
+        return 1;
+    }
+
+    waitpid(pid, &child_status, 0);
+    return 0;
 }
 
 static inline int handle_svn(const char *remote, const char *path) {
     printf("Remote: %s\nPath: %s\n", remote, path);
     error = "TODO: implement `handle_svn()`";
-    return 1;
-}
-
-static inline int mkdir_p(const char *path, mode_t mode) {
-    error = "TODO: implement `mkdir_p()`";
     return 1;
 }
 
@@ -158,17 +214,19 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    int mkdir_err = mkdir_p(config.clone_dir, 0777);
-    if (mkdir_err > 0) {
+    int mkdir_err = mkdir_p(&config.clone_dir, 0777, &error);
+    if (mkdir_err < 0) {
         fprintf(stderr, "%s%s", error, "...");
         getchar();
         return 1;
     }
-    if (mkdir_err < 0) {
-        // perror already called by `mkdir_p()` function
+    if (mkdir_err > 0) {
+        errno = mkdir_err;
+        perror("mkdir");
         getchar();
-        return EXIT_FAILURE;
+        return 1;
     }
+    printf("[DEBUG] clone_dir = %s\n", config.clone_dir);
 
     switch (cmd_t) {
     case CMD_GIT: {
@@ -185,8 +243,14 @@ int main(int argc, char **argv) {
         snprintf(path, len, "%s/%s", config.clone_dir, dir);
         free(dir);
 
-        if (handle_git(decoded_uri, path) != 0) {
+        int status = handle_git(decoded_uri, path, config.clone_dir);
+        if (status < 0) {
             fprintf(stderr, "%s%s", error, "...");
+            getchar();
+            return 1;
+        }
+        if (status > 0) {
+            // perror called internally in `handle_git()`
             getchar();
             return 1;
         }
