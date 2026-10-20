@@ -101,7 +101,11 @@ static inline int handle_git(const char *remote, const char *repo_path,
 
     struct stat stats;
     if (stat(repo_path, &stats) == 0 && !S_ISDIR(stats.st_mode)) {
-        sprintf(error, "a file at path %s exists cannot proceed", repo_path);
+        if (asprintf(&error, "a file at path %s exists cannot proceed",
+                     repo_path) < 0) {
+            error = "out of memory error, buy more memory when the great "
+                    "memory crisis of 2026 is over";
+        }
         return -1;
     }
 
@@ -118,12 +122,18 @@ static inline int handle_git(const char *remote, const char *repo_path,
         }
 
         if (WIFEXITED(child_status) && WEXITSTATUS(child_status) != 0) {
-            sprintf(error, "git clone finished with exit code: %d",
-                    WEXITSTATUS(child_status));
+            if (asprintf(&error, "git clone finished with exit code: %d",
+                         WEXITSTATUS(child_status)) < 0) {
+                error = "out of memory error, buy more memory when the great "
+                        "memory crisis of 2026 is over";
+            }
             return -1;
         } else if (WIFSIGNALED(child_status)) {
-            sprintf(error, "git clone killed by signal: %d",
-                    WTERMSIG(child_status));
+            if (asprintf(&error, "git clone killed by signal: %d",
+                         WTERMSIG(child_status)) < 0) {
+                error = "out of memory error, buy more memory when the great "
+                        "memory crisis of 2026 is over";
+            }
             return -1;
         }
     } else {
@@ -226,7 +236,6 @@ int main(int argc, char **argv) {
         getchar();
         return 1;
     }
-    printf("[DEBUG] clone_dir = %s\n", config.clone_dir);
 
     switch (cmd_t) {
     case CMD_GIT: {
