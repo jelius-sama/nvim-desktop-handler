@@ -16,8 +16,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-// TODO: Replace all call to perror as it prints a newline
-
 typedef enum {
     CMD_INVALID = -1,
     CMD_GIT = 0,
@@ -44,8 +42,8 @@ static CommandType parse_input(const char *input, const char **output) {
     if (strncmp(input, "nvim://", 7) != 0) {
         // compat for file managers: right click -> open with
         int status = handle_local(input);
-        if (status < 0) { // compatibility mode: attempt to open as file or
-                          // directory failed
+        if (status != 0) { // compatibility mode: attempt to open as file or
+                           // directory failed
             fprintf(stderr,
                     "compat error: %s, this was caused by compatibility mode "
                     "intervention\n",
@@ -53,11 +51,6 @@ static CommandType parse_input(const char *input, const char **output) {
             error = "error: compat mode failed BUT prefix was not meant to be "
                     "handled by this handler anyway";
             return CMD_INVALID;
-        }
-        if (status > 0) {
-            // perror called internally in `handle_local()`
-            getchar();
-            exit(1);
         }
         // status == 0, exit gracefully here itself.
         exit(0);
@@ -129,7 +122,7 @@ static inline int open_neovim(const char *path, int skip_chdir) {
     // into that?
     if (!skip_chdir) {
         if (chdir(path) != 0) {
-            perror("chdir");
+            error = strerror(errno);
             return 1;
         }
     }
@@ -144,13 +137,13 @@ static inline int open_neovim(const char *path, int skip_chdir) {
 
     int status = posix_spawnp(&pid, "nvim", NULL, NULL, argv, environ);
     if (status != 0) {
-        perror("posix_spawnp");
+        error = strerror(errno);
         return 1;
     }
 
     int child_status;
     if (waitpid(pid, &child_status, 0) == -1) {
-        perror("waitpid");
+        error = strerror(errno);
         return 1;
     }
 
@@ -194,12 +187,12 @@ static inline int handle_git(const char *remote, const char *repo_path,
     if (stat(repo_path, &stats) != 0) {
         status = posix_spawnp(&pid, "git", NULL, NULL, argv, environ);
         if (status != 0) {
-            perror("posix_spawnp");
+            error = strerror(errno);
             return 1;
         }
 
         if (waitpid(pid, &child_status, 0) == -1) {
-            perror("waitpid");
+            error = strerror(errno);
             return 1;
         }
 
@@ -225,10 +218,56 @@ static inline int handle_git(const char *remote, const char *repo_path,
     return open_neovim(repo_path, 0);
 }
 
-static inline int handle_svn(const char *remote, const char *path) {
-    printf("Remote: %s\nPath: %s\n", remote, path);
-    error = "TODO: implement `handle_svn()`";
-    return -1;
+static inline int handle_svn(const char *remote, const char *repo_path) {
+    pid_t pid;
+    char *argv[] = {"svn", "checkout", remote, repo_path, NULL};
+    printf("checking out repository into %s...\n", repo_path);
+
+    int child_status;
+    int status;
+
+    struct stat stats;
+    if (stat(repo_path, &stats) == 0 && !S_ISDIR(stats.st_mode)) {
+        if (asprintf(&error, "a file at path %s exists cannot proceed",
+                     repo_path) < 0) {
+            error = "out of memory error, buy more memory when the great "
+                    "memory crisis of 2026 is over";
+        }
+        return -1;
+    }
+
+    if (stat(repo_path, &stats) != 0) {
+        status = posix_spawnp(&pid, "svn", NULL, NULL, argv, environ);
+        if (status != 0) {
+            error = strerror(errno);
+            return 1;
+        }
+
+        if (waitpid(pid, &child_status, 0) == -1) {
+            error = strerror(errno);
+            return 1;
+        }
+
+        if (WIFEXITED(child_status) && WEXITSTATUS(child_status) != 0) {
+            if (asprintf(&error, "svn checkout exited with code: %d",
+                         WEXITSTATUS(child_status)) < 0) {
+                error = "out of memory error, buy more memory when the great "
+                        "memory crisis of 2026 is over";
+            }
+            return -1;
+        } else if (WIFSIGNALED(child_status)) {
+            if (asprintf(&error, "svn checkout killed by signal: %d",
+                         WTERMSIG(child_status)) < 0) {
+                error = "out of memory error, buy more memory when the great "
+                        "memory crisis of 2026 is over";
+            }
+            return -1;
+        }
+    } else {
+        printf("%s already exists, skipped checking out again\n", repo_path);
+    }
+
+    return open_neovim(repo_path, 0);
 }
 
 static inline int handle_local(const char *path) {
@@ -267,7 +306,7 @@ int main(int argc, char **argv) {
     cmd_t = parse_input(argv[1], &out);
 
     if (cmd_t == CMD_INVALID) {
-        fprintf(stderr, "%s%s", error, "...");
+        fprintf(stderr, "%s...", error);
         getchar();
         return 1;
     }
@@ -279,13 +318,8 @@ int main(int argc, char **argv) {
 
     if (cmd_t == CMD_LOCAL) {
         int status = handle_local(decoded_uri);
-        if (status < 0) {
-            fprintf(stderr, "%s%s", error, "...");
-            getchar();
-            return 1;
-        }
-        if (status > 0) {
-            // perror called internally in `handle_local()`
+        if (status != 0) {
+            fprintf(stderr, "%s...", error);
             getchar();
             return 1;
         }
@@ -323,13 +357,12 @@ int main(int argc, char **argv) {
     if (config.clone_dir != NULL) {
         int mkdir_err = mkdir_p(&config.clone_dir, 0777, &error);
         if (mkdir_err < 0) {
-            fprintf(stderr, "%s%s", error, "...");
+            fprintf(stderr, "%s...", error);
             getchar();
             return 1;
         }
         if (mkdir_err > 0) {
-            errno = mkdir_err;
-            perror("mkdir");
+            fprintf(stderr, "%s...", strerror(mkdir_err));
             getchar();
             return 1;
         }
@@ -367,13 +400,8 @@ int main(int argc, char **argv) {
         free(dir);
 
         int status = handle_git(decoded_uri, path, config.clone_dir);
-        if (status < 0) {
-            fprintf(stderr, "%s%s", error, "...");
-            getchar();
-            return 1;
-        }
-        if (status > 0) {
-            // perror called internally in `handle_git()`
+        if (status != 0) {
+            fprintf(stderr, "%s...", error);
             getchar();
             return 1;
         }
@@ -387,13 +415,8 @@ int main(int argc, char **argv) {
         snprintf(path, len, "%s/%s", config.clone_dir, reponame);
 
         int status = handle_svn(decoded_uri, path);
-        if (status < 0) {
-            fprintf(stderr, "%s%s", error, "...");
-            getchar();
-            return 1;
-        }
-        if (status > 0) {
-            // perror called internally in `handle_svn()`
+        if (status != 0) {
+            fprintf(stderr, "%s...", error);
             getchar();
             return 1;
         }
@@ -401,7 +424,7 @@ int main(int argc, char **argv) {
 
     default:
         fprintf(stderr,
-                "unreachable condition reached, critical bug encountered\n");
+                "unreachable condition reached, critical bug encountered...");
         getchar();
         return 1;
     }

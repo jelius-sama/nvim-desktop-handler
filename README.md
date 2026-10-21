@@ -25,9 +25,9 @@ Neovim is a terminal program, so the desktop (browser, file manager) cannot laun
 | Trigger | Result |
 |---|---|
 | Click an `nvim://git?url=...` link on a web page | Clones the repo into your configured directory (skipped if it already exists), then opens Neovim in it |
+| Click an `nvim://svn?url=...` link on a web page | Checks out the repo into your configured directory (skipped if it already exists), then opens Neovim in it |
 | `nvim://local?path=...` | Opens a local file or directory in Neovim |
 | File manager → right click → *Open with* | Opens the file or directory in Neovim (compatibility mode) |
-| `nvim://svn?url=...` | Not implemented yet (see [Known limitations](#known-limitations)) |
 
 ## How it works
 
@@ -37,8 +37,9 @@ Neovim is a terminal program, so the desktop (browser, file manager) cannot laun
    - **No `nvim://` prefix**: treated as a plain path (compat mode for file managers). It opens the path and exits.
    - **`nvim://local?path=<path>`**: opens the path. A directory is opened with `chdir()` + `nvim .`, a file is opened as `nvim <file>`.
    - **`nvim://git?url=<remote>`**: reads the config, runs `git -C <clone_dir> clone <remote>`, then opens Neovim in `<clone_dir>/<repo-name>`.
+   - **`nvim://svn?url=<remote>`**: reads the config, runs `svn checkout <remote> <clone_dir>/<repo-name>`, then opens Neovim in that directory.
 4. The value after `url=` / `path=` is percent-decoded, so URL-encoded values work.
-5. The repo name is the last path segment of the remote with a trailing `.git` stripped (`https://host/user/project.git` → `project`).
+5. The repo name is the last path segment of the remote. For git, a trailing `.git` is stripped (`https://host/user/project.git` → `project`). For svn, the segment is used as is (`https://host/svn/project` → `project`, but `https://host/svn/project/trunk` → `trunk`).
 
 ### Why `chdir()` into the directory?
 
@@ -49,6 +50,7 @@ When opening a directory, the handler changes into it before starting Neovim. Pl
 - Linux
 - [`neovim`](https://neovim.io/) available as `nvim` in `PATH`
 - `git` in `PATH` (only for `nvim://git`)
+- `svn` ([Subversion](https://subversion.apache.org/)) in `PATH` (only for `nvim://svn`)
 - [`xdg-terminal-exec`](https://github.com/Vladimir-csp/xdg-terminal-exec), used by the desktop entry
 - A C compiler (`gcc` / `clang`)
 - [Go](https://go.dev/) toolchain: `lib/mkdir` is written in Go and built as a C archive (needs cgo, hence the C compiler too)
@@ -174,7 +176,7 @@ clone_dir = ~/Development
 | Section | Key | Meaning |
 |---|---|---|
 | `[git]` | `clone_dir` | Directory repositories are cloned into (created if missing) |
-| `[svn]` | `clone_dir` | Same, for SVN (reserved; SVN is not implemented yet) |
+| `[svn]` | `clone_dir` | Directory repositories are checked out into (created if missing) |
 
 Only the section matching the command being run is read.
 
@@ -203,8 +205,8 @@ cp config.ini "$XDG_CONFIG_HOME/nvim-desktop-handler/config.ini"
 
 ```
 nvim://git?url=<percent-encoded OR raw remote URL>
+nvim://svn?url=<percent-encoded OR raw remote URL>
 nvim://local?path=<percent-encoded OR raw path>
-nvim://svn?url=<percent-encoded OR raw remote URL>      # not implemented
 ```
 
 ### From a terminal (testing)
@@ -212,8 +214,11 @@ nvim://svn?url=<percent-encoded OR raw remote URL>      # not implemented
 `xdg-open` goes through the same path a browser click does, so it is the best way to test the full setup:
 
 ```sh
-# Clone and open a repository
+# Clone and open a git repository
 xdg-open "nvim://git?url=https%3A%2F%2Fgithub.com%2F<user>%2F<repo>.git"
+
+# Check out and open an svn repository
+xdg-open "nvim://svn?url=https%3A%2F%2F<host>%2Fsvn%2F<project>"
 
 # Open a directory
 xdg-open "nvim://local?path=%2Fhome%2F<user>%2FDevelopment%2F<project>"
@@ -233,6 +238,7 @@ nvim-desktop-handler ~/Development/<project>     # compat mode: plain path
 
 ```html
 <a href="nvim://git?url=https://github.com/<user>/<repo>.git">Open in Neovim</a>
+<a href="nvim://svn?url=https://<host>/svn/<project>">Open in Neovim (svn)</a>
 ```
 
 ![Link click in browser](./assets/demo-git-clone.gif)
@@ -244,27 +250,29 @@ Because the handler runs in a terminal window spawned by the desktop, a failure 
 - `config file could not be found...`: no `config.ini` in any of the lookup locations
 - `failed to parse config.ini...`: the INI file is malformed
 - `` `clone_dir` is not set in the [git] section of <config path>... ``: the config file was found but the key is missing
-- `a file at path <path> exists cannot proceed`: the clone target exists but is a file, not a directory
+- `a file at path <path> exists cannot proceed`: the clone/checkout target exists but is a file, not a directory
 - `git clone exited with code: N`: `git` failed (bad URL, auth, network)
+- `svn checkout exited with code: N`: `svn` failed (bad URL, auth, certificate, network)
 - `neovim exited with code: N` / `killed by signal: N`: Neovim ended abnormally
 - `local path is either invalid or you don't have enough permissions`: the path does not exist or is unreadable
 
-If the repository directory already exists, cloning is skipped and Neovim is opened in the existing checkout (it is **not** pulled or updated).
+If the repository directory already exists, cloning/checking out is skipped and Neovim is opened in the existing directory (it is **not** pulled or updated).
+
+`git` and `svn` run inside the same terminal as the handler, so any credential or certificate prompts they show can be answered there.
 
 ## Security notes
 
-`nvim://` links can be triggered by any web page you visit, and `nvim://git` runs `git clone` with the supplied remote.
+`nvim://` links can be triggered by any web page you visit, and `nvim://git` / `nvim://svn` run `git clone` / `svn checkout` with the supplied remote.
 
 - Browsers normally show an "open external application?" prompt before launching a custom protocol handler. Only accept it for sites you trust.
-- The remote is passed to `git` as a single `argv` element via `posix_spawnp`; no shell is involved, so there is no shell injection.
+- The remote is passed to `git` / `svn` as a single `argv` element via `posix_spawnp`; no shell is involved, so there is no shell injection.
 - The remote is **not validated** (see [Known limitations](#known-limitations)).
-- Cloning does not execute repository code by itself, but opening an untrusted repo in Neovim can (via `.nvim.lua`/`exrc`, modelines, or plugins that read project files). Keep `exrc` disabled or use `vim.secure` where possible.
+- Cloning or checking out does not execute repository code by itself, but opening an untrusted repo in Neovim can (via `.nvim.lua`/`exrc`, modelines, or plugins that read project files). Keep `exrc` disabled or use `vim.secure` where possible.
 
 ## Known limitations
 
-- `nvim://svn` is a stub: it prints the remote and path, then fails with `TODO: implement handle_svn()`.
-- The git remote is not validated (it can be any string `git clone` accepts, including local paths). Restricting it to `https://`/`ssh` URLs is a possible hardening.
-- The `[svn]` config section is parsed but unused until SVN support lands.
+- The git and svn remotes are not validated (they can be any string `git clone` / `svn checkout` accepts, including local paths and `file://` URLs). Restricting them to `https://`/`ssh` URLs is a possible hardening.
+- For svn, the target directory is named after the last segment of the URL, so a URL ending in `trunk` is checked out into a directory called `trunk`.
 
 ## License
 
