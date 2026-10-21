@@ -13,6 +13,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+// TODO: Replace all call to perror as it prints a newline
+
 typedef enum {
     CMD_INVALID = -1,
     CMD_GIT = 0,
@@ -28,6 +30,8 @@ extern char **environ;
 char *error = NULL;
 CommandType cmd_t;
 
+static inline int handle_local(const char *path);
+
 static CommandType parse_input(const char *input, const char **output) {
     if (!input || !output) {
         error = "input or output were NULL";
@@ -35,8 +39,25 @@ static CommandType parse_input(const char *input, const char **output) {
     }
 
     if (strncmp(input, "nvim://", 7) != 0) {
-        error = "prefix not meant to be handled by this handler";
-        return CMD_INVALID;
+        // compat for file managers: right click -> open with
+        int status = handle_local(input);
+        if (status < 0) { // compatibility mode: attempt to open as file or
+                          // directory failed
+            fprintf(stderr,
+                    "compat error: %s, this was caused by compatibility mode "
+                    "intervention\n",
+                    error);
+            error = "error: compat mode failed BUT prefix was not meant to be "
+                    "handled by this handler anyway";
+            return CMD_INVALID;
+        }
+        if (status > 0) {
+            // perror called internally in `handle_local()`
+            getchar();
+            exit(1);
+        }
+        // status == 0, exit gracefully here itself.
+        exit(0);
     }
 
     const char *url = input + 7;
@@ -207,6 +228,25 @@ static inline int handle_svn(const char *remote, const char *path) {
     return -1;
 }
 
+static inline int handle_local(const char *path) {
+    struct stat stats;
+    int status;
+
+    if (stat(path, &stats) == 0) {
+        if (!S_ISDIR(stats.st_mode)) {
+            status = open_neovim(path, 1);
+        } else {
+            status = open_neovim(path, 0);
+        }
+    } else {
+        error =
+            "local path is either invalid or you don't have enough permissions";
+        return -1;
+    }
+
+    return status;
+}
+
 static int file_exists(const char *filename) {
     struct stat buffer;
     if (stat(filename, &buffer) == 0) {
@@ -235,33 +275,17 @@ int main(int argc, char **argv) {
     uri_decode(out, len, decoded_uri);
 
     if (cmd_t == CMD_LOCAL) {
-        struct stat stats;
-        int status;
-
-        if (stat(decoded_uri, &stats) == 0) {
-            if (!S_ISDIR(stats.st_mode)) {
-                status = open_neovim(decoded_uri, 1);
-            } else {
-                status = open_neovim(decoded_uri, 0);
-            }
-        } else {
-            fprintf(stderr, "local path is either invalid or you don't have "
-                            "enough permissions");
-            getchar();
-            return 1;
-        }
-
+        int status = handle_local(decoded_uri);
         if (status < 0) {
             fprintf(stderr, "%s%s", error, "...");
             getchar();
             return 1;
         }
         if (status > 0) {
-            // perror called internally in `open_neovim()`
+            // perror called internally in `handle_local()`
             getchar();
             return 1;
         }
-
         return 0;
     }
 
@@ -269,7 +293,7 @@ int main(int argc, char **argv) {
     char *reponame = basename(uri);
     free(uri);
 
-    Config config;
+    Config config = {0};
     char config_path[PATH_MAX];
     snprintf(config_path, PATH_MAX, "%s/%s/%s", getenv("XDG_CONFIG_HOME"),
              "nvim-desktop-handler", "config.ini");
@@ -293,15 +317,33 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    int mkdir_err = mkdir_p(&config.clone_dir, 0777, &error);
-    if (mkdir_err < 0) {
-        fprintf(stderr, "%s%s", error, "...");
-        getchar();
-        return 1;
-    }
-    if (mkdir_err > 0) {
-        errno = mkdir_err;
-        perror("mkdir");
+    if (config.clone_dir != NULL) {
+        int mkdir_err = mkdir_p(&config.clone_dir, 0777, &error);
+        if (mkdir_err < 0) {
+            fprintf(stderr, "%s%s", error, "...");
+            getchar();
+            return 1;
+        }
+        if (mkdir_err > 0) {
+            errno = mkdir_err;
+            perror("mkdir");
+            getchar();
+            return 1;
+        }
+    } else {
+        switch (cmd_t) {
+        case CMD_GIT:
+            fprintf(stderr, "`clone_dir` is not set in the [git] section of "
+                            "<config path>...");
+        case CMD_SVN:
+            fprintf(stderr, "`clone_dir` is not set in the [svn] section of "
+                            "<config path>...");
+        default:
+            fprintf(stderr,
+                    "misconfigured `config.ini`, please read the README.md "
+                    "for how to configure it...");
+        }
+
         getchar();
         return 1;
     }

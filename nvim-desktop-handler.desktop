@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=Neovim Handler
+Name=Neovim Desktop Handler
 Comment=XDG Desktop Handler for Neovim
 Exec=/usr/bin/xdg-terminal-exec /usr/bin/nvim-desktop-handler %u
 Terminal=false
