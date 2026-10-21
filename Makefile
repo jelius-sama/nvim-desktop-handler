@@ -1,7 +1,7 @@
 GOC := go
 CC := gcc
 CFLAGS := -O2 -Wall -Wextra
-LDFLAGS := -Lbin/artifacts -l:libmkdir.a
+LDFLAGS := -Lbin/artifacts -lmkdir
 
 bin/nvim-desktop-handler: bin/artifacts/nvim-desktop-handler.o bin/artifacts/libini.o bin/artifacts/liburiencode.o bin/artifacts/libmkdir.a
 	@mkdir -p bin
