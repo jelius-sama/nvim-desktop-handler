@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Jelius Basumatary <personal@jelius.dev>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #ifndef MKDIR_H
 #define MKDIR_H
 

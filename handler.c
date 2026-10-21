@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Jelius Basumatary <personal@jelius.dev>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "lib/inih/ini.h"
 #include "lib/mkdir/mkdir.h"
 #include "lib/uri_encode/uri_encode.h"
