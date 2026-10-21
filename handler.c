@@ -48,11 +48,11 @@ static CommandType parse_input(const char *input, const char **output) {
     } else if (strncmp(url, "svn?url=", 8) == 0) {
         url += 8;
         cmd = CMD_SVN;
-    } else if (strncmp(url, "local?url=", 10) == 0) {
-        url += 10;
+    } else if (strncmp(url, "local?path=", 10) == 0) {
+        url += 11;
         cmd = CMD_LOCAL;
     } else {
-        error = "invalid command or missing ?url= parameter";
+        error = "invalid command or parameter";
         return CMD_INVALID;
     }
 
@@ -60,8 +60,8 @@ static CommandType parse_input(const char *input, const char **output) {
     return cmd;
 }
 
-static int handler(void *cfg, const char *section, const char *name,
-                   const char *value) {
+static int ini_parser_cb(void *cfg, const char *section, const char *name,
+                         const char *value) {
     Config *config = (Config *)cfg;
 #define MATCH(s, n) strcmp(section, s) == 0 && strcmp(name, n) == 0
     char *cmd = NULL;
@@ -88,6 +88,64 @@ static int handler(void *cfg, const char *section, const char *name,
         return 0; /* unknown section/name, error */
     }
     return 1;
+}
+
+static inline int open_neovim(const char *path, int skip_chdir) {
+    pid_t pid;
+    // NOTE: My neovim dotfiles is derived from kickstart.nvim, and in
+    // kickstart.nvim you can do `<leader>sf` to open Telescope.nvim, telescope
+    // only searches using your working directory, if for example
+    // you do `nvim ~/Development/jelius-sama/main.py` while your working
+    // directory was in `~/Downloads/`, when you then do `<leader>sf` in that
+    // workspace, instead of looking for stuff in the directory where `main.py`
+    // file resides, it instead searches for `~/Downloads/`, this is probably
+    // not a bug and is the intended feature.
+    // Either way, if we don't `chdir()` `<leader>sf` is mostly useless when
+    // opened in file mode, maybe we could get the parent of the file and chdir
+    // into that?
+    if (!skip_chdir) {
+        if (chdir(path) != 0) {
+            perror("chdir");
+            return 1;
+        }
+    }
+
+    char *argv[] = {"nvim", ".", NULL};
+
+    if (skip_chdir) {
+        argv[1] = path;
+    }
+
+    printf("opening Neovim in %s...\n", path);
+
+    int status = posix_spawnp(&pid, "nvim", NULL, NULL, argv, environ);
+    if (status != 0) {
+        perror("posix_spawnp");
+        return 1;
+    }
+
+    int child_status;
+    if (waitpid(pid, &child_status, 0) == -1) {
+        perror("waitpid");
+        return 1;
+    }
+
+    if (WIFEXITED(child_status) && WEXITSTATUS(child_status) != 0) {
+        if (asprintf(&error, "neovim exited with code: %d",
+                     WEXITSTATUS(child_status)) < 0) {
+            error = "out of memory error, buy more memory when the great "
+                    "memory crisis of 2026 is over";
+        }
+        return -1;
+    } else if (WIFSIGNALED(child_status)) {
+        if (asprintf(&error, "neovim killed by signal: %d",
+                     WTERMSIG(child_status)) < 0) {
+            error = "out of memory error, buy more memory when the great "
+                    "memory crisis of 2026 is over";
+        }
+        return -1;
+    }
+    return 0;
 }
 
 static inline int handle_git(const char *remote, const char *repo_path,
@@ -122,7 +180,7 @@ static inline int handle_git(const char *remote, const char *repo_path,
         }
 
         if (WIFEXITED(child_status) && WEXITSTATUS(child_status) != 0) {
-            if (asprintf(&error, "git clone finished with exit code: %d",
+            if (asprintf(&error, "git clone exited with code: %d",
                          WEXITSTATUS(child_status)) < 0) {
                 error = "out of memory error, buy more memory when the great "
                         "memory crisis of 2026 is over";
@@ -140,31 +198,13 @@ static inline int handle_git(const char *remote, const char *repo_path,
         printf("%s already exists, skipped cloning again", repo_path);
     }
 
-    if (chdir(repo_path) != 0) {
-        perror("chdir");
-        return 1;
-    }
-
-    argv[0] = "nvim";
-    argv[1] = ".";
-    argv[2] = NULL;
-
-    printf("opening Neovim in %s...\n", repo_path);
-
-    status = posix_spawnp(&pid, "nvim", NULL, NULL, argv, environ);
-    if (status != 0) {
-        perror("posix_spawnp");
-        return 1;
-    }
-
-    waitpid(pid, &child_status, 0);
-    return 0;
+    return open_neovim(repo_path, 0);
 }
 
 static inline int handle_svn(const char *remote, const char *path) {
     printf("Remote: %s\nPath: %s\n", remote, path);
     error = "TODO: implement `handle_svn()`";
-    return 1;
+    return -1;
 }
 
 static int file_exists(const char *filename) {
@@ -189,16 +229,41 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    if (cmd_t == CMD_LOCAL) {
-        fprintf(stderr, "TODO: Implement CMD_LOCAL branch...");
-        getchar();
-        return 1;
-    }
-
     size_t len = strlen(out);
     char decoded_uri[len + 1];
     decoded_uri[0] = '\0';
     uri_decode(out, len, decoded_uri);
+
+    if (cmd_t == CMD_LOCAL) {
+        struct stat stats;
+        int status;
+
+        if (stat(decoded_uri, &stats) == 0) {
+            if (!S_ISDIR(stats.st_mode)) {
+                status = open_neovim(decoded_uri, 1);
+            } else {
+                status = open_neovim(decoded_uri, 0);
+            }
+        } else {
+            fprintf(stderr, "local path is either invalid or you don't have "
+                            "enough permissions");
+            getchar();
+            return 1;
+        }
+
+        if (status < 0) {
+            fprintf(stderr, "%s%s", error, "...");
+            getchar();
+            return 1;
+        }
+        if (status > 0) {
+            // perror called internally in `open_neovim()`
+            getchar();
+            return 1;
+        }
+
+        return 0;
+    }
 
     char *uri = strdup(decoded_uri);
     char *reponame = basename(uri);
@@ -222,7 +287,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    if (ini_parse(config_path, handler, &config) < 0) {
+    if (ini_parse(config_path, ini_parser_cb, &config) < 0) {
         fprintf(stderr, "failed to parse config.ini...");
         getchar();
         return 1;
@@ -276,8 +341,14 @@ int main(int argc, char **argv) {
         char path[len];
         snprintf(path, len, "%s/%s", config.clone_dir, reponame);
 
-        if (handle_svn(decoded_uri, path) != 0) {
+        int status = handle_svn(decoded_uri, path);
+        if (status < 0) {
             fprintf(stderr, "%s%s", error, "...");
+            getchar();
+            return 1;
+        }
+        if (status > 0) {
+            // perror called internally in `handle_svn()`
             getchar();
             return 1;
         }
