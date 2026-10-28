@@ -8,6 +8,7 @@
 #include <libgen.h>
 #include <linux/limits.h>
 #include <spawn.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,7 +108,8 @@ static int ini_parser_cb(void *cfg, const char *section, const char *name,
     return 1;
 }
 
-static inline int open_neovim(const char *path, int skip_chdir) {
+static inline int open_neovim(const char **path, const size_t len,
+                              int skip_chdir) {
     pid_t pid;
     // NOTE: My neovim dotfiles is derived from kickstart.nvim, and in
     // kickstart.nvim you can do `<leader>sf` to open Telescope.nvim, telescope
@@ -121,19 +123,37 @@ static inline int open_neovim(const char *path, int skip_chdir) {
     // opened in file mode, maybe we could get the parent of the file and chdir
     // into that?
     if (!skip_chdir) {
-        if (chdir(path) != 0) {
+        if (len > 1) {
+            error = "cannot open neovim on multiple directories";
+            return 1;
+        }
+        if (chdir(path[0]) != 0) {
             error = strerror(errno);
             return 1;
         }
     }
 
-    char *argv[] = {"nvim", ".", NULL};
+    char *argv[len + 2];
 
     if (skip_chdir) {
-        argv[1] = path;
+        argv[0] = "nvim";
+        printf("opening Neovim in");
+        for (size_t i = 0; i < len; i++) {
+            argv[i + 1] = (char *)path[i];
+            if (i == 0) {
+                printf(" %s", path[i]);
+            } else {
+                printf(", %s", path[i]);
+            }
+        }
+        argv[len + 1] = NULL;
+        printf("...\n");
+    } else {
+        argv[0] = "nvim";
+        argv[1] = ".";
+        argv[2] = NULL;
+        printf("opening Neovim in %s...\n", path[0]);
     }
-
-    printf("opening Neovim in %s...\n", path);
 
     int status = posix_spawnp(&pid, "nvim", NULL, NULL, argv, environ);
     if (status != 0) {
@@ -168,7 +188,7 @@ static inline int open_neovim(const char *path, int skip_chdir) {
 static inline int handle_git(const char *remote, const char *repo_path,
                              const char *clone_dir) {
     pid_t pid;
-    char *argv[] = {"git", "-C", clone_dir, "clone", remote, NULL};
+    const char *argv[] = {"git", "-C", clone_dir, "clone", remote, NULL};
     printf("cloning repository into %s...\n", repo_path);
 
     int child_status;
@@ -185,7 +205,8 @@ static inline int handle_git(const char *remote, const char *repo_path,
     }
 
     if (stat(repo_path, &stats) != 0) {
-        status = posix_spawnp(&pid, "git", NULL, NULL, argv, environ);
+        status =
+            posix_spawnp(&pid, "git", NULL, NULL, (char *const *)argv, environ);
         if (status != 0) {
             error = strerror(errno);
             return 1;
@@ -215,12 +236,13 @@ static inline int handle_git(const char *remote, const char *repo_path,
         printf("%s already exists, skipped cloning again", repo_path);
     }
 
-    return open_neovim(repo_path, 0);
+    const char *paths[] = {repo_path};
+    return open_neovim(paths, 1, 0);
 }
 
 static inline int handle_svn(const char *remote, const char *repo_path) {
     pid_t pid;
-    char *argv[] = {"svn", "checkout", remote, repo_path, NULL};
+    const char *argv[] = {"svn", "checkout", remote, repo_path, NULL};
     printf("checking out repository into %s...\n", repo_path);
 
     int child_status;
@@ -237,7 +259,8 @@ static inline int handle_svn(const char *remote, const char *repo_path) {
     }
 
     if (stat(repo_path, &stats) != 0) {
-        status = posix_spawnp(&pid, "svn", NULL, NULL, argv, environ);
+        status =
+            posix_spawnp(&pid, "svn", NULL, NULL, (char *const *)argv, environ);
         if (status != 0) {
             error = strerror(errno);
             return 1;
@@ -267,18 +290,20 @@ static inline int handle_svn(const char *remote, const char *repo_path) {
         printf("%s already exists, skipped checking out again\n", repo_path);
     }
 
-    return open_neovim(repo_path, 0);
+    const char *paths[] = {repo_path};
+    return open_neovim(paths, 1, 0);
 }
 
 static inline int handle_local(const char *path) {
     struct stat stats;
     int status;
+    const char *paths[] = {path};
 
     if (stat(path, &stats) == 0) {
         if (!S_ISDIR(stats.st_mode)) {
-            status = open_neovim(path, 1);
+            status = open_neovim(paths, 1, 1);
         } else {
-            status = open_neovim(path, 0);
+            status = open_neovim(paths, 1, 0);
         }
     } else {
         error =
@@ -302,6 +327,19 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    // if more than 2 args were provided we assume they are simply an array of
+    // local file paths
+    if (argc > 2) {
+        int status = open_neovim((const char **)(argv + 1), argc - 1, 1);
+        if (status != 0) {
+            fprintf(stderr, "%s...", error);
+            getchar();
+            return 1;
+        }
+        return status;
+    }
+
+    // if we only have 2 arg then we apply our handler logic
     const char *out = NULL;
     cmd_t = parse_input(argv[1], &out);
 
