@@ -233,7 +233,7 @@ static inline int handle_git(const char *remote, const char *repo_path,
             return -1;
         }
     } else {
-        printf("%s already exists, skipped cloning again", repo_path);
+        printf("%s already exists, skipped cloning again\n", repo_path);
     }
 
     const char *paths[] = {repo_path};
