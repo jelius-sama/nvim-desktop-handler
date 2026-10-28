@@ -324,7 +324,42 @@ static int file_exists(const char *filename) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        return 1;
+        pid_t pid;
+        char *args[] = {"nvim", NULL};
+        int status = posix_spawnp(&pid, "nvim", NULL, NULL, args, environ);
+        if (status != 0) {
+            fprintf(stderr, "%s...", strerror(errno));
+            getchar();
+            return 1;
+        }
+
+        int child_status;
+        if (waitpid(pid, &child_status, 0) == -1) {
+            fprintf(stderr, "%s...", strerror(errno));
+            getchar();
+            return 1;
+        }
+
+        if (WIFEXITED(child_status) && WEXITSTATUS(child_status) != 0) {
+            if (asprintf(&error, "neovim exited with code: %d",
+                         WEXITSTATUS(child_status)) < 0) {
+                error = "out of memory error, buy more memory when the great "
+                        "memory crisis of 2026 is over";
+            }
+            fprintf(stderr, "%s...", error);
+            getchar();
+            return 1;
+        } else if (WIFSIGNALED(child_status)) {
+            if (asprintf(&error, "neovim killed by signal: %d",
+                         WTERMSIG(child_status)) < 0) {
+                error = "out of memory error, buy more memory when the great "
+                        "memory crisis of 2026 is over";
+            }
+            fprintf(stderr, "%s...", error);
+            getchar();
+            return 1;
+        }
+        return 0;
     }
 
     // if more than 2 args were provided we assume they are simply an array of
